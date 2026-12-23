@@ -1,0 +1,308 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>ASCII eye</title>
+<meta name="claude:search" content="A live animated eye drawn entirely in text characters on black. It follows your finger or mouse, blinks, glances around by itself, flinches when tapped and glitches. Buttons change its colours, characters, pupil shape and size, or fill the screen with many eyes. ASCII art, terminal art, dark generative art toy.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{color-scheme:dark;--ink:#ffd9cf;--hot:#ff4a33;--line:#5a2019}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:#050202;color:var(--ink);font:15px/1.4 "Cascadia Mono",Consolas,Menlo,"DejaVu Sans Mono",monospace;overflow:hidden}
+canvas{position:fixed;inset:0;width:100%;height:100%;touch-action:none;cursor:crosshair}
+header{position:fixed;top:16px;left:16px;right:16px;display:flex;justify-content:space-between;pointer-events:none}
+h1,#fps{font-size:17px;font-weight:600;margin:0;padding:2px 8px;background:#050202}
+#fps{color:#d98a7c}
+#bar{position:fixed;left:0;right:0;bottom:0;padding:12px 16px 16px;display:flex;flex-wrap:wrap;gap:8px;justify-content:center;align-items:center}
+button,label{min-height:44px;border:1px solid var(--line);background:#140605;color:var(--ink);font:inherit;padding:0 12px;border-radius:4px;display:inline-flex;align-items:center;gap:8px}
+button{cursor:pointer}
+button:hover,button[aria-pressed=true]{border-color:var(--hot)}
+button b{color:#ff8b78;font-weight:600}
+:focus-visible{outline:2px solid #fff;outline-offset:2px}
+input{accent-color:var(--hot);width:92px;height:28px}
+#show{position:fixed;right:16px;bottom:16px;opacity:.45}
+[hidden]{display:none!important}
+#err{position:fixed;inset:40% 16px auto;text-align:center}
+</style>
+</head>
+<body>
+<canvas id="c" aria-label="An animated eye made of text characters that follows your pointer"></canvas>
+<header><h1>ASCII eye</h1><span id="fps"></span></header>
+<p id="err" hidden>This needs WebGL 2, which this browser has turned off or doesn't support.</p>
+<div id="bar">
+<button id="pal">Colour <b></b></button>
+<button id="set">Text <b></b></button>
+<button id="pup">Pupil <b></b></button>
+<button id="many" aria-pressed="false">Many eyes</button>
+<button id="auto" aria-pressed="true">Wander</button>
+<button id="gl">Glitch</button>
+<label for="size">Size <input id="size" type="range" min="7" max="22" step="1"></label>
+<button id="hide">Hide</button>
+</div>
+<button id="show" hidden>Show</button>
+
+<script>
+{
+const $ = i => document.getElementById(i);
+const calm = matchMedia('(prefers-reduced-motion:reduce)').matches;
+
+// ---- options: edit or add your own here -------------------------------
+const PALETTES = [ // [name, shadows, midtones, highlights]
+  ['Crimson', '#5c0503', '#ff2a14', '#ffd58a'],
+  ['Ice',     '#06245c', '#2a9dff', '#e8fbff'],
+  ['Toxic',   '#0b3d0a', '#4dff2e', '#f4ffb0'],
+  ['Violet',  '#33085c', '#c23cff', '#ffd0f2'],
+  ['Bone',    '#3a3733', '#b8b0a4', '#ffffff'],
+];
+const SETS = [ // characters from darkest to brightest
+  ['Classic', ' .:-=+*#%@'],
+  ['Binary',  ' .0101011'],
+  ['Kana',    ' .・ノイトコサホ'],
+  ['Blocks',  ' ·░▒▓█'],
+];
+const PUPILS = [['Round', 1, 1], ['Slit', 4.2, .55], ['Goat', .55, 2.8]]; // name, x squeeze, y squeeze
+// ------------------------------------------------------------------------
+
+const S = {pal: 0, set: 0, pup: 0, many: false, auto: !calm, size: innerWidth < 600 ? 8 : 11};
+try { Object.assign(S, JSON.parse(localStorage.getItem('ascii-eye') || '{}')); } catch {}
+S.pal %= PALETTES.length; S.set %= SETS.length; S.pup %= PUPILS.length;
+
+const cv = $('c'), gl = cv.getContext('webgl2', {antialias: false, alpha: false});
+if (!gl) { $('err').hidden = false; $('bar').hidden = true; }
+else {
+
+const VS = `#version 300 es
+void main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);gl_Position=vec4(p*2.-1.,0,1);}`;
+
+// Pass 1: one pixel per character. r = how dense the glyph is, g = place in the palette.
+const EYE = `#version 300 es
+precision highp float;
+out vec4 o;
+uniform vec2 grid, cell, res, look, sq;   // look: where the eye looks, in world units
+uniform float unit, time, blink, dil;
+uniform vec2 tile;                        // 0 for one eye, else spacing between eyes
+float h(vec2 p){p=fract(p*vec2(123.34,456.21));p+=dot(p,p+45.32);return fract(p.x*p.y);}
+float n(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);
+  return mix(mix(h(i),h(i+vec2(1,0)),f.x),mix(h(i+vec2(0,1)),h(i+1.),f.x),f.y);}
+float fbm(vec2 p){float s=0.,a=.5;for(int i=0;i<4;i++){s+=a*n(p);p=p*2.03+17.;a*=.5;}return s;}
+void main(){
+  vec2 p=(gl_FragCoord.xy*cell-res*.5)/unit, id=vec2(0), c=vec2(0);
+  float open=1.-blink;
+  if(tile.x>0.){
+    id=floor(p/tile); p.x+=mod(id.y,2.)*tile.x*.5; id=floor(p/tile);
+    c=(id+.5)*tile; p-=c; c.x-=mod(id.y,2.)*tile.x*.5;
+    float ph=h(id+3.1), t=fract(time*(.12+.1*ph)+ph*7.);
+    open*=smoothstep(0.,.018,abs(t-.5)-.004);
+  }
+  vec2 d=look-c; vec2 g=d/(1.+length(d))*vec2(.62,.42);   // gaze, soft limited
+  p.y-=.07*p.x;                                            // tilt
+  float x=p.x, k=max(0.,1.-x*x);
+  float up=.56*pow(k,.72)*(1.+.12*x)+g.y*.16*k, lo=-.36*pow(k,.95)*(1.+.15*x)+g.y*.08*k;
+  up=mix(lo+.01,up,open);
+  float inside=step(abs(x),1.)*step(lo,p.y)*step(p.y,up);
+  float v=0., heat=0.;
+
+  if(inside>.5){
+    // white of the eye, veined, rounded off toward the corners
+    float ball=1.-.55*pow(length(p*vec2(.95,1.1)),2.);
+    vec2 w=p*vec2(3.,5.)+fbm(p*4.)*1.6;
+    float vein=smoothstep(.1,0.,abs(fbm(w)-.47))*smoothstep(.25,.9,abs(x));
+    v=.86*ball-.42*vein; heat=.98*ball-.4*vein;
+    float duct=smoothstep(-.78,-.95,x); v=mix(v,.5,duct); heat=mix(heat,.42,duct);
+    // iris
+    vec2 q=p-g; q.x/=1.-.18*abs(g.x); float r=length(q)/.4, a=atan(q.y,q.x);
+    if(r<1.){
+      vec2 dir=vec2(cos(a),sin(a));
+      float fib=n(dir*11.+r*1.3)*.6+n(dir*24.-r*2.)*.4;
+      float ring=smoothstep(.12,0.,abs(r-.56-.1*(n(dir*5.)-.5)));
+      float iv=.34+.95*pow(fib,1.3)+.3*ring;
+      iv*=1.-.8*smoothstep(.87,1.,r);
+      iv*=.8+.35*dot(q/.4,vec2(.3,-.7));                  // light pooling low in the iris
+      heat=.36+.4*fib+.16*ring; v=iv;
+      float pr=length(q/.4*sq)-dil;
+      v*=smoothstep(0.,.07,pr);
+    }
+    // window reflection, stays put while the iris moves
+    vec2 m=(q-vec2(-.13,.16)-g*-.12)/vec2(.075,.07);
+    float win=step(max(abs(m.x),abs(m.y)),1.)*step(.14,abs(m.x))*step(.14,abs(m.y));
+    v=mix(v,1.,win); heat=mix(heat,1.,win);
+    // shade under the upper lid, wet line on the lower
+    v*=mix(.25,1.,smoothstep(0.,.2,up-p.y));
+    v=max(v,.62*smoothstep(.035,0.,p.y-lo)*open);
+  } else {
+    // skin, lit from below, fading into the dark
+    float ab=p.y-up, be=lo-p.y, side=max(0.,abs(x)-1.);
+    float dist=length(vec2(side*1.5, p.y>.5*(up+lo)?ab:be*1.15));
+    float tex=.55+.75*fbm(p*vec2(7.,13.));
+    float skin=.66*tex*smoothstep(.62,.0,dist)*smoothstep(1.5,.85,abs(x));
+    if(p.y>lo&&ab>0.){
+      float cr=ab-.15*sqrt(k)-.03;
+      skin*=1.-.85*smoothstep(.045,0.,abs(cr));           // lid crease
+      float len=(.2+.07*h(vec2(floor(x*13.),2.)))*smoothstep(1.15,.5,abs(x));
+      float s=(x-ab*(x*.9+.12))*13., t=ab/max(len,.01);   // lashes fan outward
+      skin*=1.-step(t,1.)*step(abs(fract(s)-.5),.3*(1.-t)+.06);
+      skin*=smoothstep(.0,.035,ab+.012);
+    } else if(be>0.){
+      float s=(x+be*x*.8)*11., t=be/.1;
+      skin*=1.-.75*step(t,1.)*step(abs(fract(s)-.5),.2*(1.-t)+.04)*step(abs(x),.95);
+      skin*=1.-.45*smoothstep(.05,0.,abs(be-.2*sqrt(k)));  // bag under the eye
+    }
+    v=skin*step(.12,skin+.12*h(p*91.)); heat=.12+.42*skin;
+  }
+  v+=(h(floor(gl_FragCoord.xy)+floor(time*12.)*.37)-.5)*.07*step(.05,v);
+  o=vec4(clamp(v,0.,1.),clamp(heat,0.,1.),0,1);
+}`;
+
+// Pass 2: turn each cell into a coloured character.
+const TXT = `#version 300 es
+precision highp float;
+out vec4 o;
+uniform sampler2D eye, font;
+uniform vec2 cell, grid;
+uniform float count, glitch, time;
+uniform vec3 A,B,C;
+float h(vec2 p){p=fract(p*vec2(123.34,456.21));p+=dot(p,p+45.32);return fract(p.x*p.y);}
+vec3 pal(float t){return t<.5?mix(A,B,t*2.):mix(B,C,t*2.-1.);}
+void main(){
+  vec2 f=gl_FragCoord.xy, c=floor(f/cell), i=f-c*cell;
+  float st=floor(time*18.), band=floor(c.y/(2.+floor(h(vec2(st,1.))*5.)));
+  float hit=step(h(vec2(band,st)),glitch*.45);
+  vec2 s=c; s.x+=floor(hit*(h(vec2(st,band+9.))-.5)*34.*glitch);
+  vec2 e=texelFetch(eye,ivec2(clamp(s,vec2(0),grid-1.)),0).rg;
+  float g=floor(e.r*(count-1.)+.5);
+  if(hit>.5&&e.r>.05&&h(c+st)<.3) g=floor(h(c-st)*count);
+  float ink=texelFetch(font,ivec2(g*cell.x+i.x,i.y),0).r;
+  vec3 col=pal(e.g);
+  vec2 soft=texture(eye,f/(cell*grid)).rg;
+  o=vec4(col*(.35+.8*e.r)*ink+pal(soft.g)*soft.r*.11,1);
+  o.rgb+=B*.12*step(abs(c.y-floor(h(vec2(st,4.))*grid.y)),.5)*step(.05,glitch);
+}`;
+
+const prog = fs => {
+  const p = gl.createProgram();
+  for (const [t, s] of [[gl.VERTEX_SHADER, VS], [gl.FRAGMENT_SHADER, fs]]) {
+    const sh = gl.createShader(t); gl.shaderSource(sh, s); gl.compileShader(sh);
+    if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) console.error(gl.getShaderInfoLog(sh));
+    gl.attachShader(p, sh);
+  }
+  gl.linkProgram(p);
+  const u = {}, k = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS);
+  for (let i = 0; i < k; i++) { const a = gl.getActiveUniform(p, i).name; u[a] = gl.getUniformLocation(p, a); }
+  return {p, u};
+};
+const P1 = prog(EYE), P2 = prog(TXT);
+gl.bindVertexArray(gl.createVertexArray());
+const tex = filter => {
+  const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
+  for (const k of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, k, filter);
+  for (const k of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(gl.TEXTURE_2D, k, gl.CLAMP_TO_EDGE);
+  return t;
+};
+const eyeTex = tex(gl.LINEAR), fontTex = tex(gl.NEAREST), fbo = gl.createFramebuffer();
+const rgb = x => [1, 3, 5].map(i => parseInt(x.slice(i, i + 2), 16) / 255);
+
+let W, H, cw, ch, cols, rows, unit, tile, chars;
+function layout() {
+  const dpr = Math.min(devicePixelRatio || 1, 2);
+  W = cv.width = Math.round(cv.clientWidth * dpr); H = cv.height = Math.round(cv.clientHeight * dpr);
+  ch = Math.round(S.size * dpr); cw = Math.max(3, Math.round(ch * .6));
+  cols = Math.ceil(W / cw); rows = Math.ceil(H / ch);
+  const across = W > H ? 4 : 2;
+  tile = S.many ? [2.45, 1.75] : [0, 0];
+  unit = S.many ? W / (across * 2.45) : Math.min(W * .43, H * .62);
+  gl.bindTexture(gl.TEXTURE_2D, eyeTex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, cols, rows, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, eyeTex, 0);
+  chars = [...SETS[S.set][1]];
+  const a = document.createElement('canvas'), x = a.getContext('2d');
+  a.width = cw * chars.length; a.height = ch;
+  x.fillStyle = '#000'; x.fillRect(0, 0, a.width, ch); x.fillStyle = '#fff';
+  x.textAlign = 'center'; x.textBaseline = 'middle';
+  x.font = `bold ${ch * (S.set === 2 ? .8 : 1)}px "Cascadia Mono",Consolas,Menlo,"DejaVu Sans Mono",monospace`;
+  chars.forEach((q, i) => { x.save(); x.beginPath(); x.rect(i * cw, 0, cw, ch); x.clip(); x.fillText(q, (i + .5) * cw, ch * .53); x.restore(); });
+  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+  gl.bindTexture(gl.TEXTURE_2D, fontTex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, a);
+  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+}
+
+// ---- behaviour ---------------------------------------------------------
+let look = [0, 0], goal = [0, 0], sq = PUPILS[S.pup].slice(1), dil = .38, dilGoal = .38;
+let blinkAt = 2.5, blinkT = 9, glitch = 0, nextGlitch = 5, nextGlance = .6, lastTouch = -9, clock = 0, last = 0, frames = 0, fpsT = 0;
+const blink = () => { if (blinkT > .3) blinkT = 0; };
+const zap = (v = 1) => { glitch = v; };
+
+function step(dt) {
+  clock += dt;
+  if (S.auto && clock - lastTouch > 2.5 && clock > nextGlance) {
+    const far = Math.random() < .7;
+    goal = far ? [(Math.random() - .5) * 4.5, (Math.random() - .5) * 2.4] : [0, 0];
+    if (S.many) goal = goal.map(v => v * 1.6);
+    dilGoal = .28 + Math.random() * .22; nextGlance = clock + .5 + Math.random() * 2.2;
+  }
+  if (S.auto && clock > blinkAt) { blink(); blinkAt = clock + 2 + Math.random() * 4; }
+  if (S.auto && clock > nextGlitch) { zap(.5 + Math.random() * .4); nextGlitch = clock + 5 + Math.random() * 7; }
+  const e = r => 1 - Math.exp(-dt * r);
+  look = look.map((v, i) => v + (goal[i] - v) * e(14));
+  const w = PUPILS[S.pup]; sq = sq.map((v, i) => v + (w[i + 1] - v) * e(7));
+  dil += (dilGoal - dil) * e(5); blinkT += dt; glitch = Math.max(0, glitch - dt * 1.7);
+}
+function draw() {
+  const b = blinkT < .3 ? Math.sin(Math.PI * Math.min(1, blinkT / .28)) ** .6 : 0;
+  gl.bindFramebuffer(gl.FRAMEBUFFER, fbo); gl.viewport(0, 0, cols, rows); gl.useProgram(P1.p);
+  let u = P1.u;
+  gl.uniform2f(u.cell, cw, ch); gl.uniform2f(u.res, W, H); gl.uniform2fv(u.look, look);
+  gl.uniform2fv(u.sq, sq); gl.uniform2fv(u.tile, tile); gl.uniform1f(u.unit, unit);
+  gl.uniform1f(u.time, clock % 600); gl.uniform1f(u.blink, b || 0); gl.uniform1f(u.dil, dil);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, W, H); gl.useProgram(P2.p); u = P2.u;
+  gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, fontTex);
+  gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, eyeTex);
+  gl.uniform1i(u.eye, 0); gl.uniform1i(u.font, 1); gl.uniform2f(u.cell, cw, ch); gl.uniform2f(u.grid, cols, rows);
+  gl.uniform1f(u.count, chars.length); gl.uniform1f(u.glitch, glitch); gl.uniform1f(u.time, clock % 600);
+  ['A', 'B', 'C'].forEach((k, i) => gl.uniform3fv(u[k], rgb(PALETTES[S.pal][i + 1])));
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+}
+function tick(ms) {
+  const t = ms / 1000, dt = Math.min(.05, t - last || 0); last = t;
+  step(dt); draw();
+  if (++frames && t - fpsT > .5) { $('fps').textContent = Math.round(frames / (t - fpsT)) + ' fps'; frames = 0; fpsT = t; }
+  requestAnimationFrame(tick);
+}
+
+const aim = e => {
+  const r = cv.getBoundingClientRect(), s = W / r.width;
+  goal = [((e.clientX - r.left) * s - W / 2) / unit, (H / 2 - (e.clientY - r.top) * s) / unit].map(v => v * 1.6);
+  if (S.many) goal = goal.map(v => v / 1.6);
+  lastTouch = clock; dilGoal = .24 + Math.min(.24, Math.hypot(...goal) * .1);
+};
+cv.addEventListener('pointermove', aim);
+cv.addEventListener('pointerdown', e => { aim(e); blink(); dil = .14; if (!calm) zap(.7); });
+
+function ui() {
+  $('pal').lastChild.textContent = PALETTES[S.pal][0]; $('set').lastChild.textContent = SETS[S.set][0];
+  $('pup').lastChild.textContent = PUPILS[S.pup][0]; $('size').value = S.size;
+  $('many').setAttribute('aria-pressed', S.many); $('auto').setAttribute('aria-pressed', S.auto);
+  try { localStorage.setItem('ascii-eye', JSON.stringify(S)); } catch {}
+  layout();
+}
+const act = {
+  pal() { S.pal = (S.pal + 1) % PALETTES.length; }, set() { S.set = (S.set + 1) % SETS.length; },
+  pup() { S.pup = (S.pup + 1) % PUPILS.length; blink(); }, many() { S.many = !S.many; if (!calm) zap(); },
+  auto() { S.auto = !S.auto; }, gl() { zap(1); },
+  hide() { const h = !$('bar').hidden; $('bar').hidden = h; document.querySelector('header').hidden = h; $('show').hidden = !h; },
+};
+for (const k in act) $(k).onclick = () => { act[k](); ui(); };
+$('show').onclick = act.hide;
+$('size').oninput = e => { S.size = +e.target.value; ui(); };
+const KEYS = {p: 'pal', c: 'set', e: 'pup', m: 'many', a: 'auto', g: 'gl', h: 'hide'};
+addEventListener('keydown', e => { const k = KEYS[e.key.toLowerCase()]; if (k && !e.ctrlKey && !e.metaKey) { act[k](); ui(); } });
+const ro = new ResizeObserver(layout); ro.observe(cv);
+ui(); requestAnimationFrame(tick);
+}
+}
+</script>
+</body>
+</html>
